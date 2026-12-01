@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import * as XLSX from "xlsx-js-style";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "bootstrap-icons/font/bootstrap-icons.css";
 import "./style.css";
@@ -113,8 +114,7 @@ function renderLogin() {
       <div class="login-screen">
         <div class="login-card">
           <div class="login-brand">
-            <div class="brand-mark"><i class="bi bi-leaf-fill"></i></div>
-            <div><strong>Kantin Lestari</strong><small>Order Management System</small></div>
+            <div class="brand-mark"><img src="/logo-kantin-lestari.webp" alt="Logo Kantin Lestari" class="brand-logo"></div>
           </div>
           <div class="login-intro">
             <span class="eyebrow">PEMULIHAN AKUN</span>
@@ -171,8 +171,7 @@ function renderLogin() {
       <div class="login-screen">
         <div class="login-card">
           <div class="login-brand">
-            <div class="brand-mark"><i class="bi bi-leaf-fill"></i></div>
-            <div><strong>Kantin Lestari</strong><small>Order Management System</small></div>
+            <div class="brand-mark"><img src="/logo-kantin-lestari.webp" alt="Logo Kantin Lestari" class="brand-logo"></div>
           </div>
           <div class="login-intro">
             <span class="eyebrow">PEMULIHAN AKUN</span>
@@ -232,8 +231,7 @@ function renderLogin() {
     <div class="login-screen">
       <div class="login-card">
         <div class="login-brand">
-          <div class="brand-mark"><i class="bi bi-leaf-fill"></i></div>
-          <div><strong>Kantin Lestari</strong><small>Order Management System</small></div>
+          <div class="brand-mark"><img src="/logo-kantin-lestari.webp" alt="Logo Kantin Lestari" class="brand-logo"></div>
         </div>
         <div class="login-intro">
           <span class="eyebrow">SELAMAT DATANG KEMBALI</span>
@@ -328,6 +326,7 @@ function pageTitle() {
       history: "Riwayat Pesanan",
       menus: "Manajemen Menu",
       users: "Manajemen Pengguna",
+      reports: "Rekap Bulanan",
     }[state.page] || "Dashboard"
   );
 }
@@ -338,6 +337,7 @@ function pageContent() {
   if (state.page === "history") return ordersPage(true);
   if (state.page === "detail") return detailPage();
   if (state.page === "menus") return menusPage();
+  if (state.page === "reports" && isOwner()) return reportsPage();
   if (state.page === "users" && isOwner()) return usersPage();
   return `<div class="empty-state"><i class="bi bi-lock"></i><h3>Akses tidak tersedia</h3><p>Halaman ini hanya dapat diakses oleh pemilik.</p></div>`;
 }
@@ -350,11 +350,10 @@ function render() {
       <aside class="sidebar" id="sidebar">
         <div class="brand">
           <div class="brand-mark">
-            <i class="bi bi-leaf-fill"></i>
+            <img src="/logo-kantin-lestari.webp" alt="Logo Kantin Lestari" class="brand-logo">
           </div>
           <div>
             <strong>Kantin Lestari</strong>
-            <small>Order Management System</small>
           </div>
         </div>
 
@@ -365,6 +364,11 @@ function render() {
           ${navItem("orders", "bi-receipt", "Antrean Pesanan")}
           ${navItem("history", "bi-clock-history", "Riwayat Pesanan")}
           ${navItem("menus", "bi-menu-button-wide", "Manajemen Menu")}
+          ${
+            isOwner()
+              ? navItem("reports", "bi-file-earmark-excel", "Rekap Bulanan")
+              : ""
+          }
           ${
             isOwner() ? navItem("users", "bi-people", "Manajemen Pengguna") : ""
           }
@@ -427,6 +431,415 @@ function render() {
   if (state.page === "orders" || state.page === "history") loadOrders();
   if (state.page === "menus") loadMenus();
   if (state.page === "users" && isOwner()) loadUsers();
+  if (state.page === "reports" && isOwner()) loadReports();
+}
+function reportsPage() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const year = now.getFullYear();
+
+  return `
+    <div class="content-card">
+      <div class="section-heading">
+        <div>
+          <h3>Rekap Bulanan Kantin Lestari</h3>
+          <p>Laporan transaksi dan penjualan kantin.</p>
+        </div>
+        <button class="btn btn-primary-green" id="exportReportBtn" type="button">
+          <i class="bi bi-file-earmark-excel"></i>
+          Download Excel
+        </button>
+      </div>
+
+      <div class="row g-3 mb-4">
+        <div class="col-md-6">
+          <label class="form-label" for="reportMonth">Pilih Bulan</label>
+          <input
+            type="month"
+            class="form-control"
+            id="reportMonth"
+            value="${year}-${month}"
+          >
+        </div>
+      </div>
+
+      <div class="stats-grid report-stats-grid" id="reportStats">
+        <div class="stat-card skeleton"></div>
+        <div class="stat-card skeleton"></div>
+        <div class="stat-card skeleton"></div>
+      </div>
+
+      <div class="content-card mt-4">
+        <h3>Rincian Pesanan</h3>
+        <div id="reportTable" class="table-responsive">
+          <div class="loading-line">Memuat laporan...</div>
+        </div>
+      </div>
+      <p class="report-note">Pendapatan dihitung dari pesanan berstatus Selesai. File Excel merupakan snapshot saat tombol diunduh.</p>
+    </div>
+  `;
+}
+
+function getReportDateRange(selectedMonth) {
+  const [year, month] = selectedMonth.split("-").map(Number);
+  const startDate = new Date(year, month - 1, 1);
+  const endDate = new Date(year, month, 1);
+  return { startDate, endDate };
+}
+
+async function fetchMonthlyOrders(selectedMonth) {
+  const { startDate, endDate } = getReportDateRange(selectedMonth);
+
+  return await supabase
+    .from("orders")
+    .select(`
+      id,
+      order_number,
+      customer_name,
+      status,
+      created_at,
+      order_items(menu_name, quantity, unit_price)
+    `)
+    .gte("created_at", startDate.toISOString())
+    .lt("created_at", endDate.toISOString())
+    .order("created_at", { ascending: true });
+}
+
+function getReportOrderTotal(order) {
+  return (order.order_items || []).reduce(
+    (total, item) =>
+      total + Number(item.quantity || 0) * Number(item.unit_price || 0),
+    0
+  );
+}
+
+async function loadReports() {
+  const monthInput = $("#reportMonth");
+  const statsContainer = $("#reportStats");
+  const tableContainer = $("#reportTable");
+
+  if (!monthInput || !statsContainer || !tableContainer) return;
+
+  const selectedMonth = monthInput.value;
+  if (!selectedMonth) return;
+
+  statsContainer.innerHTML = `
+    <div class="stat-card skeleton"></div>
+    <div class="stat-card skeleton"></div>
+    <div class="stat-card skeleton"></div>
+  `;
+  tableContainer.innerHTML = '<div class="loading-line">Memuat laporan...</div>';
+
+  const { data, error } = await fetchMonthlyOrders(selectedMonth);
+
+  if (error) {
+    statsContainer.innerHTML = "";
+    tableContainer.innerHTML = emptyTable("Gagal mengambil data laporan.");
+    return toast(error.message, "error");
+  }
+
+  const orders = data || [];
+  const completedOrders = orders.filter(
+    (order) => order.status === "completed"
+  );
+  const totalRevenue = completedOrders.reduce(
+    (total, order) => total + getReportOrderTotal(order),
+    0
+  );
+
+  statsContainer.innerHTML = `
+    <div class="stat-card">
+      <div class="stat-top"><span>Total Pesanan</span></div>
+      <strong>${orders.length}</strong>
+      <small>Semua status</small>
+    </div>
+    <div class="stat-card">
+      <div class="stat-top"><span>Pesanan Selesai</span></div>
+      <strong>${completedOrders.length}</strong>
+      <small>Transaksi selesai</small>
+    </div>
+    <div class="stat-card">
+      <div class="stat-top"><span>Total Pendapatan</span></div>
+      <strong>${money(totalRevenue)}</strong>
+      <small>Dari pesanan selesai</small>
+    </div>
+  `;
+
+  tableContainer.innerHTML = orders.length
+    ? `
+      <table class="table data-table">
+        <thead>
+          <tr>
+            <th>Tanggal</th>
+            <th>No. Pesanan</th>
+            <th>Pelanggan</th>
+            <th>Status</th>
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${orders.map((order) => `
+            <tr>
+              <td>${dateTime(order.created_at)}</td>
+              <td>${escapeHtml(order.order_number || "-")}</td>
+              <td>${escapeHtml(order.customer_name || "-")}</td>
+              <td>${statusBadge(order.status)}</td>
+              <td>${money(getReportOrderTotal(order))}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `
+    : emptyTable("Belum ada pesanan pada bulan ini.");
+}
+
+async function exportMonthlyReport() {
+  const selectedMonth = $("#reportMonth")?.value;
+  if (!selectedMonth) return toast("Pilih bulan terlebih dahulu.", "error");
+
+  const button = $("#exportReportBtn");
+  if (button) {
+    button.disabled = true;
+    button.innerHTML =
+      '<span class="spinner-border spinner-border-sm me-2"></span>Menyiapkan Excel...';
+  }
+
+  try {
+    const { data, error } = await fetchMonthlyOrders(selectedMonth);
+    if (error) throw error;
+
+    const orders = data || [];
+    const completedOrders = orders.filter(
+      (order) => order.status === "completed"
+    );
+    const totalRevenue = completedOrders.reduce(
+      (total, order) => total + getReportOrderTotal(order),
+      0
+    );
+    const monthLabel = new Intl.DateTimeFormat("id-ID", {
+      month: "long",
+      year: "numeric",
+    }).format(new Date(`${selectedMonth}-01T00:00:00`));
+
+    const summaryRows = [
+      ["REKAP BULANAN KANTIN LESTARI"],
+      [`Periode: ${monthLabel}`],
+      ["Keterangan: Pendapatan diakui hanya dari pesanan berstatus Selesai."],
+      [],
+      ["RINGKASAN"],
+      [
+        "Total Pesanan", orders.length,
+        "Pesanan Selesai", completedOrders.length,
+        "Total Pendapatan", totalRevenue,
+      ],
+      [],
+      [
+        "TANGGAL", "NOMOR PESANAN", "PELANGGAN", "STATUS",
+        "TOTAL PESANAN", "PENDAPATAN DIAKUI",
+      ],
+    ];
+
+    const detailRows = [
+      ["RINCIAN MENU KANTIN LESTARI"],
+      [`Periode: ${monthLabel}`],
+      [],
+      [
+        "TANGGAL", "NOMOR PESANAN", "PELANGGAN", "STATUS",
+        "NAMA MENU", "JUMLAH", "HARGA SATUAN", "SUBTOTAL",
+      ],
+    ];
+
+    orders.forEach((order) => {
+      const orderTotal = getReportOrderTotal(order);
+      const completed = order.status === "completed";
+
+      summaryRows.push([
+        dateTime(order.created_at),
+        order.order_number || "-",
+        order.customer_name || "-",
+        STATUS[order.status] || order.status || "-",
+        orderTotal,
+        completed ? orderTotal : 0,
+      ]);
+
+      (order.order_items || []).forEach((item) => {
+        detailRows.push([
+          dateTime(order.created_at),
+          order.order_number || "-",
+          order.customer_name || "-",
+          STATUS[order.status] || order.status || "-",
+          item.menu_name || "-",
+          Number(item.quantity || 0),
+          Number(item.unit_price || 0),
+          Number(item.quantity || 0) * Number(item.unit_price || 0),
+        ]);
+      });
+    });
+
+    if (!orders.length) {
+      summaryRows.push(["Belum ada transaksi pada periode ini."]);
+      detailRows.push(["Belum ada rincian menu pada periode ini."]);
+    }
+
+    const workbook = XLSX.utils.book_new();
+    const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
+    const detailSheet = XLSX.utils.aoa_to_sheet(detailRows);
+
+    const palette = {
+      green: "245C45",
+      greenLight: "E8F2EC",
+      greenPale: "F4F8F5",
+      white: "FFFFFF",
+      ink: "24332B",
+      muted: "68776E",
+      border: "D8E3DC",
+      gold: "D9A441",
+    };
+    const border = {
+      top: { style: "thin", color: { rgb: palette.border } },
+      bottom: { style: "thin", color: { rgb: palette.border } },
+      left: { style: "thin", color: { rgb: palette.border } },
+      right: { style: "thin", color: { rgb: palette.border } },
+    };
+    const styleCell = (sheet, address, style) => {
+      if (sheet[address]) sheet[address].s = style;
+    };
+    const titleStyle = {
+      font: { name: "Aptos Display", sz: 18, bold: true, color: { rgb: palette.white } },
+      fill: { fgColor: { rgb: palette.green } },
+      alignment: { horizontal: "center", vertical: "center" },
+    };
+    const subtitleStyle = {
+      font: { name: "Aptos", sz: 11, bold: true, color: { rgb: palette.green } },
+      fill: { fgColor: { rgb: palette.greenLight } },
+      alignment: { horizontal: "center", vertical: "center" },
+    };
+    const headerStyle = {
+      font: { name: "Aptos", sz: 10, bold: true, color: { rgb: palette.white } },
+      fill: { fgColor: { rgb: palette.green } },
+      border,
+      alignment: { horizontal: "center", vertical: "center", wrapText: true },
+    };
+    const bodyStyle = (row, right = false) => ({
+      font: { name: "Aptos", sz: 10, color: { rgb: palette.ink } },
+      fill: { fgColor: { rgb: row % 2 === 0 ? palette.greenPale : palette.white } },
+      border,
+      alignment: { vertical: "center", horizontal: right ? "right" : "left" },
+    });
+
+    // SHEET 1 — RINGKASAN
+    summarySheet["!merges"] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: 5 } },
+      { s: { r: 4, c: 0 }, e: { r: 4, c: 5 } },
+    ];
+    summarySheet["!cols"] = [
+      { wch: 23 }, { wch: 21 }, { wch: 27 },
+      { wch: 20 }, { wch: 20 }, { wch: 23 },
+    ];
+    summarySheet["!rows"] = [
+      { hpt: 34 }, { hpt: 24 }, { hpt: 23 }, { hpt: 10 },
+      { hpt: 24 }, { hpt: 34 }, { hpt: 10 }, { hpt: 32 },
+    ];
+    styleCell(summarySheet, "A1", titleStyle);
+    styleCell(summarySheet, "A2", subtitleStyle);
+    styleCell(summarySheet, "A3", {
+      font: { name: "Aptos", sz: 9, italic: true, color: { rgb: palette.muted } },
+      alignment: { vertical: "center", wrapText: true },
+    });
+    styleCell(summarySheet, "A5", {
+      font: { name: "Aptos", sz: 11, bold: true, color: { rgb: palette.green } },
+      fill: { fgColor: { rgb: palette.greenLight } },
+      alignment: { vertical: "center" },
+    });
+
+    ["A6", "C6", "E6"].forEach((cell) =>
+      styleCell(summarySheet, cell, {
+        font: { name: "Aptos", sz: 9, bold: true, color: { rgb: palette.green } },
+        fill: { fgColor: { rgb: palette.greenPale } },
+        border,
+        alignment: { vertical: "center", wrapText: true },
+      })
+    );
+    ["B6", "D6", "F6"].forEach((cell) =>
+      styleCell(summarySheet, cell, {
+        font: { name: "Aptos", sz: 14, bold: true, color: { rgb: palette.green } },
+        fill: { fgColor: { rgb: palette.greenLight } },
+        border,
+        alignment: { horizontal: "center", vertical: "center" },
+        numFmt: cell === "F6" ? '"Rp" #,##0' : "#,##0",
+      })
+    );
+
+    for (let col = 0; col < 6; col++) {
+      styleCell(summarySheet, XLSX.utils.encode_cell({ r: 7, c: col }), headerStyle);
+    }
+    for (let row = 8; row < summaryRows.length; row++) {
+      for (let col = 0; col < 6; col++) {
+        const cell = XLSX.utils.encode_cell({ r: row, c: col });
+        styleCell(summarySheet, cell, {
+          ...bodyStyle(row, col >= 4),
+          ...(col >= 4 ? { numFmt: '"Rp" #,##0' } : {}),
+        });
+      }
+    }
+    summarySheet["!autofilter"] = {
+      ref: `A8:F${Math.max(8, summaryRows.length)}`,
+    };
+    summarySheet["!freeze"] = {
+      xSplit: 0, ySplit: 8, topLeftCell: "A9",
+      activePane: "bottomLeft", state: "frozen",
+    };
+
+    // SHEET 2 — RINCIAN MENU
+    detailSheet["!merges"] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+    ];
+    detailSheet["!cols"] = [
+      { wch: 23 }, { wch: 21 }, { wch: 27 }, { wch: 20 },
+      { wch: 30 }, { wch: 12 }, { wch: 20 }, { wch: 20 },
+    ];
+    detailSheet["!rows"] = [
+      { hpt: 34 }, { hpt: 24 }, { hpt: 10 }, { hpt: 32 },
+    ];
+    styleCell(detailSheet, "A1", titleStyle);
+    styleCell(detailSheet, "A2", subtitleStyle);
+
+    for (let col = 0; col < 8; col++) {
+      styleCell(detailSheet, XLSX.utils.encode_cell({ r: 3, c: col }), headerStyle);
+    }
+    for (let row = 4; row < detailRows.length; row++) {
+      for (let col = 0; col < 8; col++) {
+        const cell = XLSX.utils.encode_cell({ r: row, c: col });
+        styleCell(detailSheet, cell, {
+          ...bodyStyle(row, col >= 5),
+          ...(col === 5 ? { numFmt: "#,##0" } : {}),
+          ...(col === 6 || col === 7 ? { numFmt: '"Rp" #,##0' } : {}),
+        });
+      }
+    }
+    detailSheet["!autofilter"] = {
+      ref: `A4:H${Math.max(4, detailRows.length)}`,
+    };
+    detailSheet["!freeze"] = {
+      xSplit: 0, ySplit: 4, topLeftCell: "A5",
+      activePane: "bottomLeft", state: "frozen",
+    };
+
+    XLSX.utils.book_append_sheet(workbook, summarySheet, "Ringkasan");
+    XLSX.utils.book_append_sheet(workbook, detailSheet, "Rincian Menu");
+    XLSX.writeFile(workbook, `Rekap-Kantin-Lestari-${selectedMonth}.xlsx`);
+    toast("File Excel dengan format rapi berhasil dibuat.");
+  } catch (error) {
+    toast(error.message || "Gagal membuat file Excel.", "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = '<i class="bi bi-file-earmark-excel"></i> Download Excel';
+    }
+  }
 }
 
 function dashboardSkeleton() {
@@ -555,7 +968,7 @@ function usersPage() {
 // function renderLogin() {
 //   $(
 //     "#app"
-//   ).innerHTML = `<div class="login-screen"><div class="login-card"><div class="login-brand"><div class="brand-mark"><i class="bi bi-leaf-fill"></i></div><div><strong>Kantin Lestari</strong><small>Order Management System</small></div></div><div class="login-intro"><span class="eyebrow">SELAMAT DATANG KEMBALI</span><h1>Masuk ke ruang kerja</h1><p>Kelola pesanan kantin dengan lebih mudah dan teratur.</p></div>${
+//   ).innerHTML = `<div class="login-screen"><div class="login-card"><div class="login-brand"><div class="brand-mark"><img src="/logo-kantin-lestari.webp" alt="Logo Kantin Lestari" class="brand-logo"></div><div><strong>Kantin Lestari</strong><small>Order Management System</small></div></div><div class="login-intro"><span class="eyebrow">SELAMAT DATANG KEMBALI</span><h1>Masuk ke ruang kerja</h1><p>Kelola pesanan kantin dengan lebih mudah dan teratur.</p></div>${
 //     !configured
 //       ? `<div class="setup-alert"><i class="bi bi-gear"></i><div><strong>Konfigurasi Supabase diperlukan</strong><p>Isi VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY pada file .env sebelum login.</p></div></div>`
 //       : ""
@@ -603,9 +1016,13 @@ function bindShell() {
     $("#inviteUserBtn")?.addEventListener("click", () =>
       showInviteInstructions()
     );
+  if (state.page === "reports" && isOwner()) {
+    $("#reportMonth")?.addEventListener("change", loadReports);
+    $("#exportReportBtn")?.addEventListener("click", exportMonthlyReport);
+  }
 }
 function navigate(page) {
-  if (page === "users" && !isOwner()) return;
+  if ((page === "users" || page === "reports") && !isOwner()) return;
   state.page = page;
   state.search = "";
   state.statusFilter = "";
@@ -1176,6 +1593,7 @@ function subscribeRealtime() {
       () => {
         if (state.page === "dashboard") loadDashboard();
         if (state.page === "orders" || state.page === "history") loadOrders();
+        if (state.page === "reports" && isOwner()) loadReports();
       }
     )
     .on(
@@ -1184,6 +1602,7 @@ function subscribeRealtime() {
       () => {
         if (state.page === "dashboard") loadDashboard();
         if (state.page === "orders" || state.page === "history") loadOrders();
+        if (state.page === "reports" && isOwner()) loadReports();
       }
     )
     .subscribe();
